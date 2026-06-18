@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AR Aerobics Basic Training</title>
+    <!-- โหลดไลบรารี A-Frame สำหรับจัดการระบบ 3D และ WebXR AR -->
+    <script src="https://aframe.io/releases/1.4.2/aframe.min.js"></script>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        /* หน้าจอควบคุม UI Overlay */
+        #ui-layer {
+            position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%);
+            z-index: 100; width: 90%; max-width: 500px; background: rgba(0, 0, 0, 0.85);
+            padding: 20px; border-radius: 16px; color: white; text-align: center;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.5); backdrop-filter: blur(10px);
+        }
+        .btn {
+            background: #00e5ff; border: none; padding: 12px 24px; font-size: 16px;
+            font-weight: bold; color: #121212; border-radius: 8px; cursor: pointer;
+            margin: 5px; transition: all 0.2s; text-transform: uppercase;
+        }
+        .btn:active { transform: scale(0.95); }
+        .btn-danger { background: #ff1744; color: white; }
+        #status { font-size: 18px; margin-bottom: 10px; color: #00ff88; font-weight: bold; }
+        #instruction { font-size: 14px; color: #bbb; margin-top: 5px; }
+    </style>
+</head>
+<body>
+
+    <!-- ส่วนควบคุมหน้าเว็บ (UI Overlay) -->
+    <div id="ui-layer">
+        <div id="status">จังหวะบีท: 120 BPM | ท่าเต้น: Marching</div>
+        <button class="btn" id="startBtn">เริ่มเต้น (Play)</button>
+        <button class="btn btn-danger" id="stopBtn">หยุด (Pause)</button>
+        <br>
+        <button class="btn" style="background:#ffea00" onclick="changeStep('marching')">ท่า Marching</button>
+        <button class="btn" style="background:#ffea00" onclick="changeStep('steptouch')">ท่า Step Touch</button>
+        <div id="instruction">เปิดบน Tablet แล้วกดปุ่ม "Enter AR" (มุมขวาล่าง) เพื่อส่องลงพื้นห้องจริง</div>
+    </div>
+
+    <!-- ส่วนแสดงผล 3D และ AR (A-Scene) -->
+    <a-scene webxr="optionalFeatures: hit-test, local-floor; referenceSpaceType: local-floor">
+        
+        <!-- ไฟส่องสว่างในระบบ -->
+        <a-entity light="type: ambient; intensity: 0.6;"></a-entity>
+        <a-entity light="type: directional; intensity: 0.8; position: 1 4 3"></a-entity>
+
+        <!-- จุดศูนย์รวมตัวละครครูฝึกและไกด์รอยเท้า (ย้ายตำแหน่งมาข้างหน้าผู้ใช้ 2.5 เมตร) -->
+        <a-entity id="aerobics-stage" position="0 0 -2.5">
+            
+            <!-- หุ่นครูฝึกจำลอง (Stylized 3D Coach Avatar) -->
+            <a-entity id="coach" position="0 0 0">
+                <!-- หัว -->
+                <a-sphere position="0 1.6 0" radius="0.15" color="#ffb74d"></a-sphere>
+                <!-- ลำตัว -->
+                <a-box position="0 1.0 0" scale="0.4 0.8 0.2" color="#1e88e5"></a-box>
+                <!-- แขนซ้าย/ขวา -->
+                <a-cylinder id="left-arm" position="-0.3 1.1 0" radius="0.05" height="0.5" color="#1e88e5"></a-cylinder>
+                <a-cylinder id="right-arm" position="0.3 1.1 0" radius="0.05" height="0.5" color="#1e88e5"></a-cylinder>
+                <!-- ขาซ้าย/ขวา -->
+                <a-cylinder id="left-leg" position="-0.15 0.3 0" radius="0.07" height="0.6" color="#43a047"></a-cylinder>
+                <a-cylinder id="right-leg" position="0.15 0.3 0" radius="0.07" height="0.6" color="#43a047"></a-cylinder>
+            </a-entity>
+
+            <!-- แผ่นนำทางรอยเท้าบนพื้น (Dynamic Footprint Guides) -->
+            <a-plane id="foot-left-guide" position="-0.2 0.01 0" rotation="-90 0 0" width="0.15" height="0.3" color="#ff1744" opacity="0.3"></a-plane>
+            <a-plane id="foot-right-guide" position="0.2 0.01 0" rotation="-90 0 0" width="0.15" height="0.3" color="#00e5ff" opacity="0.3"></a-plane>
+
+            <!-- พื้นจำลอง (แสดงเฉพาะตอนไม่ได้เปิดโหมด AR เพื่อให้ทดสอบบนคอมได้) -->
+            <a-grid attributes-to-copy="true" opacity="0.2"></a-grid>
+        </a-entity>
+
+        <!-- กล้องมองภาพ -->
+        <a-entity camera position="0 1.6 0"></a-entity>
+    </a-scene>
+
+    <script>
+        // --- ระบบเสียงและจังหวะ (Web Audio API Synthesizer) ---
+        let audioCtx = null;
+        let isPlaying = false;
+        let beatInterval = null;
+        let bpm = 120;
+        let beatCount = 0;
+        let currentStep = 'marching'; // ท่าเริ่มต้น
+
+        // ฟังก์ชันสร้างเสียงบีทกลองแอร์โรบิคสดๆ
+        function playBeatSound(time, isAccent) {
+            if (!audioCtx) return;
+            let osc = audioCtx.createOscillator();
+            let gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            // จังหวะตกแรกของห้อง (Beat 1) จะเสียงสูงกว่า
+            osc.frequency.setValueAtTime(isAccent ? 180 : 120, time);
+            gain.gain.setValueAtTime(0.5, time);
+            gain.gain.exponentialRampToValueAtTime(0.01, time + 0.1);
+
+            osc.start(time);
+            osc.stop(time + 0.1);
+        }
+
+        // --- ระบบตรรกะท่าเต้นและการเคลื่อนไหว (Aerobics Logic Engine) ---
+        function triggerBeat() {
+            beatCount++;
+            let isAccent = (beatCount % 4 === 1);
+            if(audioCtx) playBeatSound(audioCtx.currentTime, isAccent);
+
+            // ดึง Element ชิ้นส่วนโครงสร้างมาทำ Animation
+            const coach = document.getElementById('coach');
+            const leftLeg = document.getElementById('left-leg');
+            const rightLeg = document.getElementById('right-leg');
+            const leftFootUI = document.getElementById('foot-left-guide');
+            const rightFootUI = document.getElementById('foot-right-guide');
+
+            // รีเซ็ตสถานะแผ่นรอยเท้าให้จางลงก่อน
+            leftFootUI.setAttribute('material', 'opacity', 0.2);
+            rightFootUI.setAttribute('material', 'opacity', 0.2);
+
+            let beatPhase = beatCount % 4;
+
+            if (currentStep === 'marching') {
+                document.getElementById('status').innerText = `จังหวะบีท: ${beatCount} | ท่าเต้น: Marching (ย่ำเท้า)`;
+                
+                if (beatPhase === 1 || beatPhase === 3) {
+                    // ยกขาซ้าย ย่ำเท้าซ้าย
+                    leftLeg.setAttribute('position', '-0.15 0.4 0');
+                    rightLeg.setAttribute('position', '0.15 0.3 0');
+                    leftFootUI.setAttribute('material', 'opacity', 0.9); // ไกด์เท้าซ้ายสว่าง
+                } else {
+                    // ยกขาขวา ย่ำเท้าขวา
+                    leftLeg.setAttribute('position', '-0.15 0.3 0');
+                    rightLeg.setAttribute('position', '0.15 0.4 0');
+                    rightFootUI.setAttribute('material', 'opacity', 0.9); // ไกด์เท้าขวาสว่าง
+                }
+            } 
+            else if (currentStep === 'steptouch') {
+                document.getElementById('status').innerText = `จังหวะบีท: ${beatCount} | ท่าเต้น: Step Touch (ก้าวแตะ)`;
+                
+                // คำนวณการก้าวเท้าไปด้านข้าง ซ้าย-ขวา ตามจังหวะห้อง
+                if (beatPhase === 1) { // ก้าวเท้าซ้ายออกไปทางซ้าย
+                    coach.setAttribute('position', '-0.3 0 0');
+                    leftFootUI.setAttribute('position', '-0.5 0.01 0');
+                    leftFootUI.setAttribute('material', 'opacity', 0.9);
+                } else if (beatPhase === 2) { // ลากเท้าขวามาแตะชิดเท้าซ้าย
+                    rightFootUI.setAttribute('position', '-0.2 0.01 0');
+                    rightFootUI.setAttribute('material', 'opacity', 0.9);
+                } else if (beatPhase === 3) { // ก้าวเท้าขวากลับไปทางขวา
+                    coach.setAttribute('position', '0.3 0 0');
+                    rightFootUI.setAttribute('position', '0.5 0.01 0');
+                    rightFootUI.setAttribute('material', 'opacity', 0.9);
+                } else { // ลากเท้าซ้ายมาแตะชิดเท้าขวา
+                    coach.setAttribute('position', '0 0 0');
+                    leftFootUI.setAttribute('position', '-0.2 0.01 0');
+                    rightFootUI.setAttribute('position', '0.2 0.01 0');
+                    leftFootUI.setAttribute('material', 'opacity', 0.9);
+                }
+            }
+        }
+
+        function changeStep(stepName) {
+            currentStep = stepName;
+            beatCount = 0;
+            // รีเซ็ตตำแหน่งเริ่มต้น
+            document.getElementById('coach').setAttribute('position', '0 0 0');
+            document.getElementById('foot-left-guide').setAttribute('position', '-0.2 0.01 0');
+            document.getElementById('foot-right-guide').setAttribute('position', '0.2 0.01 0');
+        }
+
+        // --- Event Listeners สำหรับควบคุมแอป ---
+        document.getElementById('startBtn').addEventListener('click', function() {
+            if (isPlaying) return;
+            if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            
+            isPlaying = true;
+            // คำนวณมิลลิวินาทีต่อบีทจาก BPM (120 BPM = ทุกๆ 500ms)
+            let intervalTime = (60000 / bpm);
+            beatInterval = setInterval(triggerBeat, intervalTime);
+        });
+
+        document.getElementById('stopBtn').addEventListener('click', function() {
+            isPlaying = false;
+            clearInterval(beatInterval);
+            document.getElementById('status').innerText = "หยุดชั่วคราว";
+        });
+    </script>
+</body>
+</html>
